@@ -216,4 +216,24 @@ SPEC = {
             "id": "check",
         },
     ],
+    "plans": [
+        {
+            "key": "team",
+            "name": "Team",
+            "price": "$99 per month",
+            "features": ["Up to 25 agents", "Roles, deny rules and spend limits", "Audit log"],
+        },
+        {
+            "key": "business",
+            "name": "Business",
+            "price": "$499 per month",
+            "features": ["Up to 250 agents", "Token revocation", "Python client for your agents"],
+        },
+        {
+            "key": "enterprise",
+            "name": "Enterprise",
+            "price": "$2,000 per month",
+            "features": ["Unlimited agents", "Self-hosted deployment (Docker)", "Security review support"],
+        },
+    ],
 }
