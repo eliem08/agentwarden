@@ -165,6 +165,18 @@ SPEC = {
             "id": "token-revoke",
         },
         {
+            "prefix": ["key", "rotate"],
+            "title": "New signing key; old tokens stay valid until they expire",
+            "fields": [],
+            "id": "key-rotate",
+        },
+        {
+            "prefix": ["key", "retire"],
+            "title": "Forget rotated-out keys older than the longest token lifetime",
+            "fields": [],
+            "id": "key-retire",
+        },
+        {
             "prefix": ["check"],
             "title": "Check",
             "fields": [

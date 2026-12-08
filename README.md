@@ -81,8 +81,14 @@ Proprietary. Copyright (c) 2026 eliem08. All rights reserved. Use requires a pai
 - **Policies** — roles grant `action:resource` scopes with glob patterns
   (`read:crm/*`, `write:email/drafts`, `spend:stripe` with `max_amount`),
   plus explicit **deny** rules that always win
-- **Tokens** — HMAC-SHA256 signed, expiring, scoped JWT-style tokens
-  (no external deps); revocation list
+- **Tokens**: standard JWTs (RFC 7519, signed HS256 per RFC 7515), so any JWT library verifies them with the
+  shared secret. The signature code reproduces RFC 7515's published HS256 example exactly, and tests check that
+  PyJWT verifies our tokens and that we verify PyJWT's. The algorithm is fixed: tokens claiming `none` or another
+  algorithm are refused. There is also a revocation list.
+- **Key rotation**: every token names its key (`kid`). `agentwarden key rotate` starts signing with a new key
+  while tokens from the old one stay valid until they expire (at most one day), and `key retire` then forgets
+  the old key. With the key in the environment, set a new `AGENTWARDEN_SECRET` and put the old one in
+  `AGENTWARDEN_OLD_SECRETS` for a day.
 - **Authorization** — `authorize(token, action, resource, context)` → allow/deny + reason
 - **Audit log** — every decision appended as JSONL
 - File-backed store (`agentwarden.json`) so the CLI is stateful

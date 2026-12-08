@@ -44,6 +44,11 @@ def build_parser():
     tr = tok.add_parser("revoke")
     tr.add_argument("token")
 
+    key = sub.add_parser("key", help="rotate the signing key, or retire rotated-out keys").add_subparsers(
+        dest="sub", required=True
+    )
+    key.add_parser("rotate", help="new signing key; old tokens stay valid until they expire")
+    key.add_parser("retire", help="forget rotated-out keys older than the longest token lifetime")
     ck = sub.add_parser("check")
     ck.add_argument("token")
     ck.add_argument("action")
@@ -74,6 +79,15 @@ def _run(argv=None):
     elif a.cmd == "agent":
         for ag in d.agents.values():
             print(f"{ag.agent_id:<20} owner={ag.owner} roles={','.join(ag.roles)}{' DISABLED' if ag.disabled else ''}")
+    elif a.cmd == "key" and a.sub == "rotate":
+        try:
+            kid = d.rotate_key()
+        except TokenError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
+        print(f"new signing key {kid} (kid); tokens signed with the old key verify until they expire")
+    elif a.cmd == "key" and a.sub == "retire":
+        print(f"retired {d.retire_keys()} old key(s)")
     elif a.cmd == "token" and a.sub == "issue":
         try:
             print(d.issue_token(a.agent_id, a.ttl))

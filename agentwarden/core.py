@@ -31,6 +31,16 @@ def _unb64(s: str) -> bytes:
     return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
 
 
+def sign_hs256(key: bytes, signing_input: bytes) -> str:
+    """The JWS HS256 signature of RFC 7515: base64url(HMAC-SHA256(key, header.payload))."""
+    return _b64(hmac.new(key, signing_input, hashlib.sha256).digest())
+
+
+def key_id(key: bytes) -> str:
+    """A public name for a key (the JWT 'kid' header), so verifiers know which key signed a token."""
+    return hashlib.sha256(b"agentwarden-kid:" + key).hexdigest()[:16]
+
+
 @dataclass
 class Rule:
     """`effect` is allow/deny; `scope` is `action:resource-glob`; optional `max_amount` for spend scopes."""
@@ -64,6 +74,11 @@ class Directory:
     def __init__(self, path: str | None = None, secret: str | None = None):
         self.path = path
         self.secret = (secret or os.environ.get("AGENTWARDEN_SECRET") or self._local_secret()).encode()
+        # keys being rotated out still verify the tokens they signed until those tokens expire
+        old = os.environ.get("AGENTWARDEN_OLD_SECRETS", "") if not secret else ""
+        self.old_keys = [k.strip().encode() for k in old.split(",") if k.strip()]
+        if path and not secret and not os.environ.get("AGENTWARDEN_SECRET"):
+            self.old_keys += [k.encode() for k, _ in self._old_local()]
         self.roles: dict[str, Role] = {}
         self.agents: dict[str, Agent] = {}
         self.revoked: set[str] = set()
@@ -89,6 +104,52 @@ class Directory:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(key)
         return key
+
+    def _old_local(self) -> list[tuple[str, float]]:
+        """(key, retired_at) pairs kept beside the store after a rotation."""
+        path = (self.path or "") + ".secret.old"
+        if not self.path or not os.path.exists(path):
+            return []
+        out = []
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                key, _, at = line.strip().partition(" ")
+                if key:
+                    out.append((key, float(at or 0)))
+        return out
+
+    def _write_private(self, path: str, text: str):
+        tmp = path + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp, path)
+
+    def rotate_key(self, now: float | None = None) -> str:
+        """New signing key for the store; the old one keeps verifying its tokens until they expire (MAX_TTL)."""
+        if not self.path or os.environ.get("AGENTWARDEN_SECRET"):
+            raise TokenError(
+                "the key comes from AGENTWARDEN_SECRET: set a new one there and put the old one in "
+                "AGENTWARDEN_OLD_SECRETS until its tokens have expired"
+            )
+        now = time.time() if now is None else now
+        old = [*self._old_local(), (self.secret.decode(), now)]
+        self._write_private(self.path + ".secret.old", "".join(f"{k} {at:.0f}\n" for k, at in old))
+        new = secrets.token_hex(32)
+        self._write_private(self.path + ".secret", new)
+        self.old_keys = [self.secret, *self.old_keys]
+        self.secret = new.encode()
+        return key_id(self.secret)
+
+    def retire_keys(self, now: float | None = None) -> int:
+        """Forget rotated-out keys whose tokens can no longer be valid. Returns how many were removed."""
+        now = time.time() if now is None else now
+        old = self._old_local()
+        keep = [(k, at) for k, at in old if now - at < MAX_TTL]
+        if self.path:
+            self._write_private(self.path + ".secret.old", "".join(f"{k} {at:.0f}\n" for k, at in keep))
+        self.old_keys = [k.encode() for k, _ in keep]
+        return len(old) - len(keep)
 
     # persistence -------------------------------------------------------
     def _load(self):
@@ -145,11 +206,12 @@ class Directory:
             "iat": int(now),
             "exp": int(now + ttl),
             "jti": secrets.token_hex(8),
+            "iss": "agentwarden",
         }
-        header = _b64(json.dumps({"alg": "HS256", "typ": "JWT"}).encode())
+        head = {"alg": "HS256", "typ": "JWT", "kid": key_id(self.secret)}
+        header = _b64(json.dumps(head, separators=(",", ":")).encode())
         body = _b64(json.dumps(claims, separators=(",", ":")).encode())
-        sig = _b64(hmac.new(self.secret, f"{header}.{body}".encode(), hashlib.sha256).digest())
-        return f"{header}.{body}.{sig}"
+        return f"{header}.{body}.{sign_hs256(self.secret, f'{header}.{body}'.encode())}"
 
     def _claims(self, token: str) -> dict:
         """Signature-checked claims; raises TokenError for anything this directory did not sign."""
@@ -157,8 +219,18 @@ class Directory:
             header, body, sig = token.split(".")
         except ValueError:
             raise TokenError("malformed token") from None
-        expected = _b64(hmac.new(self.secret, f"{header}.{body}".encode(), hashlib.sha256).digest())
-        if not hmac.compare_digest(sig, expected):
+        try:
+            head = json.loads(_unb64(header))
+        except (ValueError, TypeError):
+            raise TokenError("malformed token") from None
+        # the algorithm is fixed, never taken from the token: 'none' or RS256 headers are refused
+        if not isinstance(head, dict) or head.get("alg") != "HS256":
+            raise TokenError("unsupported algorithm")
+        keys = [self.secret, *self.old_keys]
+        if head.get("kid"):
+            keys = [k for k in keys if key_id(k) == head["kid"]]
+        signing_input = f"{header}.{body}".encode()
+        if not any(hmac.compare_digest(sig, sign_hs256(k, signing_input)) for k in keys):
             raise TokenError("bad signature")
         try:
             claims = json.loads(_unb64(body))
